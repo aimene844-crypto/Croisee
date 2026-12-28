@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="fr"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Croisée</title>
+<style>body{font:18px system-ui;background:#12112e;color:#ecebff;text-align:center;max-width:420px;margin:auto;padding:20px}button{font:inherit;border:0;border-radius:99px;padding:14px;width:100%;margin-top:10px;background:#a5a0ff;color:#12112e}button:disabled{opacity:.4}</style>
+<h1>Croisée</h1>
+<p id="status" role="status">Appels audio au hasard, 18 ans et plus.</p>
+<label><input type="checkbox" id="age"> J’ai 18 ans ou plus</label>
+<button id="start" disabled>Appeler / Suivant</button>
+<button id="report">Signaler et bloquer</button>
+<button id="stop">Raccrocher</button>
+<audio id="audio" autoplay></audio>
+<script>
+const $ = id => document.getElementById(id);
+let ws, mic, pc, queue = Promise.resolve();
+const say = t => $('status').textContent = t;
+const send = m => ws && ws.readyState === 1 && ws.send(JSON.stringify(m));
+function end() { if (pc) pc.close(); pc = null; $('audio').srcObject = null; }
+
+async function onMessage(m) {
+  if (m.type === 'left') { end(); say('Recherche…'); send({ type: 'find' }); }
+  if (m.type === 'match') {
+    end(); say('En ligne');
+    pc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
+    mic.getTracks().forEach(t => pc.addTrack(t, mic));
+    pc.ontrack = e => $('audio').srcObject = e.streams[0];
+    pc.onicecandidate = e => e.candidate && send({ type: 'signal', ice: e.candidate });
+    if (m.caller) {
+      await pc.setLocalDescription(await pc.createOffer());
+      send({ type: 'signal', sdp: pc.localDescription });
+    }
+  }
+  if (m.type === 'signal' && pc) {
+    if (m.ice) await pc.addIceCandidate(m.ice);
+    else {
+      await pc.setRemoteDescription(m.sdp);
+      if (m.sdp.type === 'offer') {
+        await pc.setLocalDescription(await pc.createAnswer());
+        send({ type: 'signal', sdp: pc.localDescription });
+      }
+    }
+  }
+}
+$('age').onchange = e => $('start').disabled = !e.target.checked;
+$('start').onclick = async () => {
+  try { mic = mic || await navigator.mediaDevices.getUserMedia({ audio: true }); }
+  catch { return say('Autorise le micro pour appeler.'); }
+  end(); say('Recherche…');
+  if (ws && ws.readyState < 2) return send({ type: 'find' });
+  ws = new WebSocket(location.origin.replace('http', 'ws'));
+  ws.onopen = () => send({ type: 'find' });
+  ws.onmessage = e => queue = queue.then(() => onMessage(JSON.parse(e.data))).catch(console.error);
+  ws.onclose = () => { end(); say('Connexion perdue, relance l’appel.'); };
+};
+$('report').onclick = () => { if (pc) { send({ type: 'report' }); end(); say('Signalé. Recherche…'); } };
+$('stop').onclick = () => { send({ type: 'stop' }); end(); say('Appel terminé.'); };
+</script>
+</html>
